@@ -181,15 +181,30 @@ If application targetframework is `netcoreapp3.0`, converter is builtin, does no
 
 NuGet: [Ulid.MessagePack](https://www.nuget.org/packages/Ulid.MessagePack)
 
-You can use custom Ulid formatter - `Cysharp.Serialization.MessagePack.UlidMessagePackFormatter` and resolver - `Cysharp.Serialization.MessagePack.UlidMessagePackResolver`.
+`Ulid.MessagePack` requires MessagePack for C# v4. For MessagePack v2/v3, use `Ulid.MessagePack` 1.4.1. The binary format is the same.
+
+You can use custom Ulid formatter - `Cysharp.Serialization.MessagePack.UlidMessagePackFormatter<,>` and formatter factory - `Cysharp.Serialization.MessagePack.UlidMessagePackFormatterFactory`.
 
 ```csharp
-var resolver = MessagePack.Resolvers.CompositeResolver.Create(
-    Cysharp.Serialization.MessagePack.UlidMessagePackResolver.Instance,
-    MessagePack.Resolvers.StandardResolver.Instance);
-var options = MessagePackSerializerOptions.Standard.WithResolver(resolver);
+// The options hold the cache of formatters, create once and reuse it.
+static readonly MessagePackSerializerOptions options = new MessagePackSerializerOptions(
+    MessagePackFormatterFactory.Combine(
+        Cysharp.Serialization.MessagePack.UlidMessagePackFormatterFactory.Instance,
+        MessagePackFormatterFactory.Default));
 
 MessagePackSerializer.Serialize(Ulid.NewUlid(), options);
+```
+
+The formatter can also be set to a member. It does not require custom options.
+
+```csharp
+[MessagePackObject]
+public class Person
+{
+    [Key(0)]
+    [MessagePackFormatter(typeof(Cysharp.Serialization.MessagePack.UlidMessagePackFormatter<,>))]
+    public Ulid Id { get; set; }
+}
 ```
 
 If you want to use this custom formatter on Unity, download [UlidMessagePackFormatter.cs](https://github.com/Cysharp/Ulid/blob/master/src/Ulid.MessagePack/UlidMessagePackFormatter.cs).
