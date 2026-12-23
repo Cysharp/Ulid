@@ -14,37 +14,39 @@ namespace Cysharp.Serialization.Json
     	/// </summary>
     	public override Ulid Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     	{
-    		try
-    		{
-    			if (reader.TokenType != JsonTokenType.String && reader.TokenType != JsonTokenType.PropertyName) throw new JsonException("Expected string");
+    		if (reader.TokenType != JsonTokenType.String && reader.TokenType != JsonTokenType.PropertyName) throw new JsonException("Expected string");
     
+    		var length = reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length;
+    
+    		bool success;
+    		Ulid ulid;
+    		if (length == 26)
+    		{
     			if (reader.HasValueSequence)
     			{
     				// Parse using ValueSequence
-    				var seq = reader.ValueSequence;
-    				if (seq.Length != 26) throw new JsonException("Ulid invalid: length must be 26");
     				Span<byte> buf = stackalloc byte[26];
-    				seq.CopyTo(buf);
-    				Ulid.TryParse(buf, out var ulid);
-    				return ulid;
+    				reader.ValueSequence.CopyTo(buf);
+    				success = Ulid.TryParse(buf, out ulid);
     			}
     			else
     			{
-    				// Parse usign ValueSpan
-    				var buf = reader.ValueSpan;
-    				if (buf.Length != 26) throw new JsonException("Ulid invalid: length must be 26");
-    				Ulid.TryParse(buf, out var ulid);
-    				return ulid;
+    				// Parse using ValueSpan
+    				success = Ulid.TryParse(reader.ValueSpan, out ulid);
     			}
     		}
-    		catch (IndexOutOfRangeException e)
+    		else if (26 < length && length <= 26 * 6)
     		{
-    			throw new JsonException("Ulid invalid: length must be 26", e);
+    			// The raw value may be escaped, the longest form of a character is \uXXXX.
+    			success = Ulid.TryParse(reader.GetString(), out ulid);
     		}
-    		catch (OverflowException e)
+    		else
     		{
-    			throw new JsonException("Ulid invalid: invalid character", e);
+    			throw new JsonException("Ulid invalid: length must be 26");
     		}
+    
+    		if (!success) throw new JsonException("Ulid invalid: not a valid Ulid string");
+    		return ulid;
     	}
     
     	public override void Write(Utf8JsonWriter writer, Ulid value, JsonSerializerOptions options)
