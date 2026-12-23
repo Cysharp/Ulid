@@ -132,6 +132,105 @@ namespace UlidTests
             Assert.False(Ulid.TryParse(Guid.NewGuid().ToString(), out _));
         }
 
+        [Theory]
+        // I, L, O, U are not in the alphabet
+        [InlineData("01ARZ3NDEITSV4RRFFQ69G5FAV")]
+        [InlineData("01ARZ3NDELTSV4RRFFQ69G5FAV")]
+        [InlineData("01ARZ3NDEOTSV4RRFFQ69G5FAV")]
+        [InlineData("01ARZ3NDEUTSV4RRFFQ69G5FAV")]
+        [InlineData("01arz3ndeutsv4rrffq69g5fav")]
+        [InlineData(",,,,,,,,,,,,,,,,,,,,,,,,,,")]
+        [InlineData("01ARZ3NDE{TSV4RRFFQ69G5FAV")]
+        [InlineData("01ARZ3NDE\u3042TSV4RRFFQ69G5FAV")]
+        // the lower byte is '0'
+        [InlineData("01ARZ3NDE\u0130TSV4RRFFQ69G5FAV")]
+        // larger than 128 bits
+        [InlineData("80000000000000000000000000")]
+        [InlineData("ZZZZZZZZZZZZZZZZZZZZZZZZZZ")]
+        public void ParseRejectsInvalidCharacters(string value)
+        {
+            var utf8 = System.Text.Encoding.UTF8.GetBytes(value);
+
+            Assert.Throws<ArgumentException>(() => Ulid.Parse(value));
+            Assert.Throws<ArgumentException>(() => Ulid.Parse(utf8));
+
+            Ulid.TryParse(value, out var ulid).Should().BeFalse();
+            ulid.Should().Be(default(Ulid));
+            Ulid.TryParse(utf8, out ulid).Should().BeFalse();
+            ulid.Should().Be(default(Ulid));
+        }
+
+        [Fact]
+        public void ParseChecksAllPositions()
+        {
+            const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZabcdefghjkmnpqrstvwxyz";
+
+            for (int i = 0; i < 26; i++)
+            {
+                for (int c = 0; c <= 255; c++)
+                {
+                    var chars = "01ARZ3NDEKTSV4RRFFQ69G5FAV".ToCharArray();
+                    chars[i] = (char)c;
+                    var bytes = chars.Select(x => (byte)x).ToArray();
+
+                    var expected = Alphabet.IndexOf((char)c) >= 0 && (i != 0 || c <= '7');
+                    Ulid.TryParse(chars, out var fromChars).Should().Be(expected);
+                    Ulid.TryParse(bytes, out var fromBytes).Should().Be(expected);
+
+                    if (expected)
+                    {
+                        fromChars.ToString().Should().Be(new string(chars).ToUpperInvariant());
+                        fromBytes.Should().Be(fromChars);
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void ParseLargest()
+        {
+            var ulid = Ulid.Parse("7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+            ulid.ToByteArray().Should().OnlyContain(x => x == 255);
+            ulid.ToString().Should().Be("7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+        }
+
+        [Fact]
+        public void NewUlidRejectsTimestampBeforeUnixEpoch()
+        {
+            var epoch = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => Ulid.NewUlid(default(DateTimeOffset)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => Ulid.NewUlid(epoch.AddMilliseconds(-1)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => Ulid.NewUlid(epoch.AddMilliseconds(-1), new byte[10]));
+
+            Ulid.NewUlid(epoch).Time.Should().Be(epoch);
+            Ulid.NewUlid(DateTimeOffset.MaxValue).Time.ToUnixTimeMilliseconds().Should().Be(DateTimeOffset.MaxValue.ToUnixTimeMilliseconds());
+        }
+
+        [Fact]
+        public void ComparisonOperators()
+        {
+            var small = Ulid.MinValue;
+            var large = Ulid.MaxValue;
+            var same = new Ulid(small.ToByteArray());
+
+            (small < large).Should().BeTrue();
+            (large < small).Should().BeFalse();
+            (small < same).Should().BeFalse();
+
+            (large > small).Should().BeTrue();
+            (small > large).Should().BeFalse();
+            (small > same).Should().BeFalse();
+
+            (small <= large).Should().BeTrue();
+            (large <= small).Should().BeFalse();
+            (small <= same).Should().BeTrue();
+
+            (large >= small).Should().BeTrue();
+            (small >= large).Should().BeFalse();
+            (small >= same).Should().BeTrue();
+        }
+
 #if NET6_0_OR_GREATER
         [Fact]
         public void UlidTryFormatReturnsStringAndLength()

@@ -194,30 +194,6 @@ namespace System // wa-o, System Namespace!?
             Unsafe.WriteUnaligned(ref randomness2, Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 8))); // randomness2~randomness9
         }
 
-        internal Ulid(ReadOnlySpan<char> base32)
-        {
-            // unroll-code is based on NUlid.
-
-            randomness9 = (byte)((CharToBase32[base32[24]] << 5) | CharToBase32[base32[25]]); // eliminate bounds-check of span
-
-            timestamp0 = (byte)((CharToBase32[base32[0]] << 5) | CharToBase32[base32[1]]);
-            timestamp1 = (byte)((CharToBase32[base32[2]] << 3) | (CharToBase32[base32[3]] >> 2));
-            timestamp2 = (byte)((CharToBase32[base32[3]] << 6) | (CharToBase32[base32[4]] << 1) | (CharToBase32[base32[5]] >> 4));
-            timestamp3 = (byte)((CharToBase32[base32[5]] << 4) | (CharToBase32[base32[6]] >> 1));
-            timestamp4 = (byte)((CharToBase32[base32[6]] << 7) | (CharToBase32[base32[7]] << 2) | (CharToBase32[base32[8]] >> 3));
-            timestamp5 = (byte)((CharToBase32[base32[8]] << 5) | CharToBase32[base32[9]]);
-
-            randomness0 = (byte)((CharToBase32[base32[10]] << 3) | (CharToBase32[base32[11]] >> 2));
-            randomness1 = (byte)((CharToBase32[base32[11]] << 6) | (CharToBase32[base32[12]] << 1) | (CharToBase32[base32[13]] >> 4));
-            randomness2 = (byte)((CharToBase32[base32[13]] << 4) | (CharToBase32[base32[14]] >> 1));
-            randomness3 = (byte)((CharToBase32[base32[14]] << 7) | (CharToBase32[base32[15]] << 2) | (CharToBase32[base32[16]] >> 3));
-            randomness4 = (byte)((CharToBase32[base32[16]] << 5) | CharToBase32[base32[17]]);
-            randomness5 = (byte)((CharToBase32[base32[18]] << 3) | CharToBase32[base32[19]] >> 2);
-            randomness6 = (byte)((CharToBase32[base32[19]] << 6) | (CharToBase32[base32[20]] << 1) | (CharToBase32[base32[21]] >> 4));
-            randomness7 = (byte)((CharToBase32[base32[21]] << 4) | (CharToBase32[base32[22]] >> 1));
-            randomness8 = (byte)((CharToBase32[base32[22]] << 7) | (CharToBase32[base32[23]] << 2) | (CharToBase32[base32[24]] >> 3));
-        }
-
         // HACK: We assume the layout of a Guid is the following:
         // Int32, Int16, Int16, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8
         // source: https://github.com/dotnet/runtime/blob/4f9ae42d861fcb4be2fcd5d3d55d5f227d30e723/src/libraries/System.Private.CoreLib/src/System/Guid.cs
@@ -248,7 +224,7 @@ namespace System // wa-o, System Namespace!?
                 var upper = ((ptr & 0x00_FF_00_FF) << 8) | ((ptr & 0xFF_00_FF_00) >> 8);
                 MemoryMarshal.Write(buf.Slice(4), ref upper);
 
-                ref var upperBytes = ref Unsafe.As<uint, ulong>(ref Unsafe.Add(ref ptr, 1));
+                var upperBytes = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref ptr, 1)));
                 MemoryMarshal.Write(buf.Slice(8), ref upperBytes);
             }
             else
@@ -266,15 +242,24 @@ namespace System // wa-o, System Namespace!?
             return new Ulid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), RandomProvider.GetXorShift64());
         }
 
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timestamp"/> is before the Unix epoch, Ulid can not represent it.</exception>
         public static Ulid NewUlid(DateTimeOffset timestamp)
         {
-            return new Ulid(timestamp.ToUnixTimeMilliseconds(), RandomProvider.GetXorShift64());
+            return new Ulid(GetTimestampMilliseconds(timestamp), RandomProvider.GetXorShift64());
         }
 
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="timestamp"/> is before the Unix epoch, Ulid can not represent it.</exception>
         public static Ulid NewUlid(DateTimeOffset timestamp, ReadOnlySpan<byte> randomness)
         {
             if (randomness.Length != 10) throw new ArgumentException("invalid randomness length, length:" + randomness.Length);
-            return new Ulid(timestamp.ToUnixTimeMilliseconds(), randomness);
+            return new Ulid(GetTimestampMilliseconds(timestamp), randomness);
+        }
+
+        static long GetTimestampMilliseconds(DateTimeOffset timestamp)
+        {
+            var milliseconds = timestamp.ToUnixTimeMilliseconds();
+            if (milliseconds < 0) throw new ArgumentOutOfRangeException(nameof(timestamp), timestamp, "timestamp must not be before the Unix epoch(1970-01-01T00:00:00Z).");
+            return milliseconds;
         }
 
         public static Ulid Parse(string base32)
@@ -284,13 +269,13 @@ namespace System // wa-o, System Namespace!?
 
         public static Ulid Parse(ReadOnlySpan<char> base32)
         {
-            if (base32.Length != 26) throw new ArgumentException("invalid base32 length, length:" + base32.Length);
-            return new Ulid(base32);
+            if (!TryParseCore(base32, out var ulid)) ThrowInvalidBase32(base32.Length);
+            return ulid;
         }
 
         public static Ulid Parse(ReadOnlySpan<byte> base32)
         {
-            if (!TryParse(base32, out var ulid)) throw new ArgumentException("invalid base32 length, length:" + base32.Length);
+            if (!TryParseCore(base32, out var ulid)) ThrowInvalidBase32(base32.Length);
             return ulid;
         }
 
@@ -301,70 +286,102 @@ namespace System // wa-o, System Namespace!?
 
         public static bool TryParse(ReadOnlySpan<char> base32, out Ulid ulid)
         {
-            if (base32.Length != 26)
-            {
-                ulid = default(Ulid);
-                return false;
-            }
-
-            try
-            {
-                ulid = new Ulid(base32);
-                return true;
-            }
-            catch
-            {
-                ulid = default(Ulid);
-                return false;
-            }
+            return TryParseCore(base32, out ulid);
         }
 
         public static bool TryParse(ReadOnlySpan<byte> base32, out Ulid ulid)
         {
+            return TryParseCore(base32, out ulid);
+        }
+
+        static void ThrowInvalidBase32(int length)
+        {
+            if (length != 26) throw new ArgumentException("invalid base32 length, length:" + length);
+            throw new ArgumentException("invalid base32 string, it contains an invalid character or is larger than 7ZZZZZZZZZZZZZZZZZZZZZZZZZ.");
+        }
+
+        // T is char or byte(UTF-8).
+        static bool TryParseCore<T>(ReadOnlySpan<T> base32, out Ulid ulid)
+            where T : struct
+        {
             if (base32.Length != 26)
             {
                 ulid = default(Ulid);
                 return false;
             }
 
-            try
-            {
-                ulid = ParseCore(base32);
-                return true;
-            }
-            catch
+            // unroll-code is based on NUlid.
+
+            var c25 = GetBase32Value(base32[25]); // eliminate bounds-check of span
+            var c0 = GetBase32Value(base32[0]);
+            var c1 = GetBase32Value(base32[1]);
+            var c2 = GetBase32Value(base32[2]);
+            var c3 = GetBase32Value(base32[3]);
+            var c4 = GetBase32Value(base32[4]);
+            var c5 = GetBase32Value(base32[5]);
+            var c6 = GetBase32Value(base32[6]);
+            var c7 = GetBase32Value(base32[7]);
+            var c8 = GetBase32Value(base32[8]);
+            var c9 = GetBase32Value(base32[9]);
+            var c10 = GetBase32Value(base32[10]);
+            var c11 = GetBase32Value(base32[11]);
+            var c12 = GetBase32Value(base32[12]);
+            var c13 = GetBase32Value(base32[13]);
+            var c14 = GetBase32Value(base32[14]);
+            var c15 = GetBase32Value(base32[15]);
+            var c16 = GetBase32Value(base32[16]);
+            var c17 = GetBase32Value(base32[17]);
+            var c18 = GetBase32Value(base32[18]);
+            var c19 = GetBase32Value(base32[19]);
+            var c20 = GetBase32Value(base32[20]);
+            var c21 = GetBase32Value(base32[21]);
+            var c22 = GetBase32Value(base32[22]);
+            var c23 = GetBase32Value(base32[23]);
+            var c24 = GetBase32Value(base32[24]);
+
+            // 26 characters are 130 bits but Ulid is 128 bits, so the first character must be 0-7.
+            // GetBase32Value returns 255 for the invalid character.
+            if (c0 > 7 || (c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12
+                | c13 | c14 | c15 | c16 | c17 | c18 | c19 | c20 | c21 | c22 | c23 | c24 | c25) > 31)
             {
                 ulid = default(Ulid);
                 return false;
             }
+
+            Span<byte> buf = stackalloc byte[16];
+
+            buf[15] = (byte)((c24 << 5) | c25); // eliminate bounds-check of span
+
+            // timestamp
+            buf[0] = (byte)((c0 << 5) | c1);
+            buf[1] = (byte)((c2 << 3) | (c3 >> 2));
+            buf[2] = (byte)((c3 << 6) | (c4 << 1) | (c5 >> 4));
+            buf[3] = (byte)((c5 << 4) | (c6 >> 1));
+            buf[4] = (byte)((c6 << 7) | (c7 << 2) | (c8 >> 3));
+            buf[5] = (byte)((c8 << 5) | c9);
+
+            // randomness
+            buf[6] = (byte)((c10 << 3) | (c11 >> 2));
+            buf[7] = (byte)((c11 << 6) | (c12 << 1) | (c13 >> 4));
+            buf[8] = (byte)((c13 << 4) | (c14 >> 1));
+            buf[9] = (byte)((c14 << 7) | (c15 << 2) | (c16 >> 3));
+            buf[10] = (byte)((c16 << 5) | c17);
+            buf[11] = (byte)((c18 << 3) | (c19 >> 2));
+            buf[12] = (byte)((c19 << 6) | (c20 << 1) | (c21 >> 4));
+            buf[13] = (byte)((c21 << 4) | (c22 >> 1));
+            buf[14] = (byte)((c22 << 7) | (c23 << 2) | (c24 >> 3));
+
+            ulid = MemoryMarshal.Read<Ulid>(buf);
+            return true;
         }
 
-        static Ulid ParseCore(ReadOnlySpan<byte> base32)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static uint GetBase32Value<T>(T c)
+            where T : struct
         {
-            if (base32.Length != 26) throw new ArgumentException("invalid base32 length, length:" + base32.Length);
-
-            var ulid = default(Ulid);
-
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 15) = (byte)((CharToBase32[base32[24]] << 5) | CharToBase32[base32[25]]);
-
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 0) = (byte)((CharToBase32[base32[0]] << 5) | CharToBase32[base32[1]]);
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 1) = (byte)((CharToBase32[base32[2]] << 3) | (CharToBase32[base32[3]] >> 2));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 2) = (byte)((CharToBase32[base32[3]] << 6) | (CharToBase32[base32[4]] << 1) | (CharToBase32[base32[5]] >> 4));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 3) = (byte)((CharToBase32[base32[5]] << 4) | (CharToBase32[base32[6]] >> 1));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 4) = (byte)((CharToBase32[base32[6]] << 7) | (CharToBase32[base32[7]] << 2) | (CharToBase32[base32[8]] >> 3));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 5) = (byte)((CharToBase32[base32[8]] << 5) | CharToBase32[base32[9]]);
-
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 6) = (byte)((CharToBase32[base32[10]] << 3) | (CharToBase32[base32[11]] >> 2));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 7) = (byte)((CharToBase32[base32[11]] << 6) | (CharToBase32[base32[12]] << 1) | (CharToBase32[base32[13]] >> 4));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 8) = (byte)((CharToBase32[base32[13]] << 4) | (CharToBase32[base32[14]] >> 1));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 9) = (byte)((CharToBase32[base32[14]] << 7) | (CharToBase32[base32[15]] << 2) | (CharToBase32[base32[16]] >> 3));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 10) = (byte)((CharToBase32[base32[16]] << 5) | CharToBase32[base32[17]]);
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 11) = (byte)((CharToBase32[base32[18]] << 3) | CharToBase32[base32[19]] >> 2);
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 12) = (byte)((CharToBase32[base32[19]] << 6) | (CharToBase32[base32[20]] << 1) | (CharToBase32[base32[21]] >> 4));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 13) = (byte)((CharToBase32[base32[21]] << 4) | (CharToBase32[base32[22]] >> 1));
-            Unsafe.Add(ref Unsafe.As<Ulid, byte>(ref ulid), 14) = (byte)((CharToBase32[base32[22]] << 7) | (CharToBase32[base32[23]] << 2) | (CharToBase32[base32[24]] >> 3));
-
-            return ulid;
+            var table = CharToBase32;
+            var index = Unsafe.SizeOf<T>() == 1 ? (uint)Unsafe.As<T, byte>(ref c) : (uint)Unsafe.As<T, char>(ref c);
+            return index < (uint)table.Length ? table[index] : 255u;
         }
 
         // Convert
@@ -555,8 +572,11 @@ namespace System // wa-o, System Namespace!?
 
         public override int GetHashCode()
         {
-            ref int rA = ref Unsafe.As<Ulid, int>(ref Unsafe.AsRef(in this));
-            return rA ^ Unsafe.Add(ref rA, 1) ^ Unsafe.Add(ref rA, 2) ^ Unsafe.Add(ref rA, 3);
+            ref var rA = ref Unsafe.As<Ulid, byte>(ref Unsafe.AsRef(in this));
+            return Unsafe.ReadUnaligned<int>(ref rA)
+                ^ Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref rA, 4))
+                ^ Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref rA, 8))
+                ^ Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref rA, 12));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -578,11 +598,13 @@ namespace System // wa-o, System Namespace!?
             }
 #endif
 
-            ref var rA = ref Unsafe.As<Ulid, long>(ref Unsafe.AsRef(in left));
-            ref var rB = ref Unsafe.As<Ulid, long>(ref Unsafe.AsRef(in right));
+            // Ulid has no alignment, so it must be read as unaligned(some ARMv7 devices crash with SIGBUS).
+            ref var rA = ref Unsafe.As<Ulid, byte>(ref Unsafe.AsRef(in left));
+            ref var rB = ref Unsafe.As<Ulid, byte>(ref Unsafe.AsRef(in right));
 
             // Compare each element
-            return rA == rB && Unsafe.Add(ref rA, 1) == Unsafe.Add(ref rB, 1);
+            return Unsafe.ReadUnaligned<long>(ref rA) == Unsafe.ReadUnaligned<long>(ref rB)
+                && Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref rA, 8)) == Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref rB, 8));
         }
 
         public bool Equals(Ulid other) => EqualsCore(this, other);
@@ -592,6 +614,14 @@ namespace System // wa-o, System Namespace!?
         public static bool operator ==(Ulid a, Ulid b) => EqualsCore(a, b);
 
         public static bool operator !=(Ulid a, Ulid b) => !EqualsCore(a, b);
+
+        public static bool operator <(Ulid a, Ulid b) => a.CompareTo(b) < 0;
+
+        public static bool operator >(Ulid a, Ulid b) => a.CompareTo(b) > 0;
+
+        public static bool operator <=(Ulid a, Ulid b) => a.CompareTo(b) <= 0;
+
+        public static bool operator >=(Ulid a, Ulid b) => a.CompareTo(b) >= 0;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int GetResult(byte me, byte them) => me < them ? -1 : 1;
@@ -663,15 +693,16 @@ namespace System // wa-o, System Namespace!?
                 // |D|C|B|A|...
                 //      ...|F|E|H|G|...
                 //              ...|I|J|K|L|M|N|O|P|
-                ref var ptr = ref Unsafe.As<Ulid, uint>(ref Unsafe.AsRef(in this));
-                var lower = BinaryPrimitives.ReverseEndianness(ptr);
+                // Ulid has no alignment, so it must be read as unaligned(some ARMv7 devices crash with SIGBUS).
+                ref var ptr = ref Unsafe.As<Ulid, byte>(ref Unsafe.AsRef(in this));
+                var lower = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref ptr));
                 MemoryMarshal.Write(buf, ref lower);
 
-                ptr = ref Unsafe.Add(ref ptr, 1);
-                var upper = ((ptr & 0x00_FF_00_FF) << 8) | ((ptr & 0xFF_00_FF_00) >> 8);
+                var middle = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref ptr, 4));
+                var upper = ((middle & 0x00_FF_00_FF) << 8) | ((middle & 0xFF_00_FF_00) >> 8);
                 MemoryMarshal.Write(buf.Slice(4), ref upper);
 
-                ref var upperBytes = ref Unsafe.As<uint, ulong>(ref Unsafe.Add(ref ptr, 1));
+                var upperBytes = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref ptr, 8));
                 MemoryMarshal.Write(buf.Slice(8), ref upperBytes);
             }
             else
@@ -689,8 +720,9 @@ namespace System // wa-o, System Namespace!?
             {
 #if NET7_0_OR_GREATER
                 return Vector128.IsHardwareAccelerated;
+#else
+                return Ssse3.IsSupported; // required by Shuffle
 #endif
-                return Sse3.IsSupported;
             }
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

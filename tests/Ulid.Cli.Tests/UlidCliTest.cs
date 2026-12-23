@@ -50,6 +50,7 @@ namespace Ulid.Cli.Tests
             Assert.Throws<ArgumentOutOfRangeException>(() => CliUtil.CreateUlid(d, "A"));
             // invalid character
             Assert.Throws<InvalidOperationException>(() => CliUtil.CreateUlid(d, new string('+', 16)));
+            Assert.Throws<InvalidOperationException>(() => CliUtil.CreateUlid(d, new string('{', 16)));
         }
         [Fact]
         public void Base32()
